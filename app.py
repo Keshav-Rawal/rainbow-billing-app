@@ -641,7 +641,29 @@ def generate_vendor_statement_html(comp, vendor_name, bills, total_billed, total
     """
 
 def generate_remittance_pdf(comp, payment_data):
-    amt_words = get_indian_currency_words(payment_data['amount'])
+    bills_list = payment_data.get('bills')
+    if not bills_list:
+        bills_list = [{
+            'bill_no': payment_data['bill_no'],
+            'bill_date': payment_data['bill_date'],
+            'bill_amt': payment_data['bill_amt'],
+            'amount': payment_data['amount']
+        }]
+
+    total_amount = sum(float(b['amount']) for b in bills_list)
+    amt_words = get_indian_currency_words(total_amount)
+
+    bills_rows_html = ""
+    for b in bills_list:
+        bills_rows_html += f"""
+            <tr>
+                <td>{b['bill_no']}</td>
+                <td>{b['bill_date']}</td>
+                <td>{float(b['bill_amt']):.2f}</td>
+                <td>INR</td>
+                <td>{float(b['amount']):.2f}</td>
+            </tr>
+        """
 
     bank_n = payment_data.get('bank_name') if payment_data.get('bank_name') else "N/A"
     bank_a = payment_data.get('acc_no') if payment_data.get('acc_no') else "N/A"
@@ -686,7 +708,7 @@ def generate_remittance_pdf(comp, payment_data):
             </tr>
             <tr>
                 <td><strong>Payment Amount</strong></td>
-                <td>{float(payment_data['amount']):.2f}</td>
+                <td>{total_amount:.2f}</td>
             </tr>
         </table>
 
@@ -699,17 +721,11 @@ def generate_remittance_pdf(comp, payment_data):
                 <th>Currency</th>
                 <th>Amount Paid</th>
             </tr>
-            <tr>
-                <td>{payment_data['bill_no']}</td>
-                <td>{payment_data['bill_date']}</td>
-                <td>{float(payment_data['bill_amt']):.2f}</td>
-                <td>INR</td>
-                <td>{float(payment_data['amount']):.2f}</td>
-            </tr>
+            {bills_rows_html}
             <tr>
                 <td colspan="2" style="border:none;"></td>
                 <td colspan="3" style="border:none; border-top: 1px solid #ccc; text-align: right;">
-                    <strong>Total Invoice Value (in Figures):</strong> {float(payment_data['amount']):.2f}<br><br>
+                    <strong>Total Invoice Value (in Figures):</strong> {total_amount:.2f}<br><br>
                     <strong>Total Invoice Value (in Words):</strong><br>{amt_words}
                 </td>
             </tr>
@@ -1086,6 +1102,84 @@ else:
                                     type="primary"
                                 )
                                 st.markdown("---")
+
+                                # COMBINED MULTIPLE BILLS REMITTANCE SECTION
+                                if len(data["pending_bills"]) > 1:
+                                    st.markdown("#### ☑️ Clear Multiple Bills Together (Single Remittance Advice)")
+                                    bill_options_map = {}
+                                    for pb in data["pending_bills"]:
+                                        pb_inv_obj = pb['invoice_date'] if isinstance(pb['invoice_date'], datetime.date) else datetime.datetime.strptime(pb['invoice_date'], '%Y-%m-%d').date()
+                                        label = f"Bill: {pb['invoice_no']} | Date: {pb_inv_obj.strftime('%d-%b-%y')} | ₹ {pb['amount']:,.2f} (ID:{pb['id']})"
+                                        bill_options_map[label] = pb
+
+                                    selected_labels = st.multiselect(
+                                        "Select bills to combine into one Payment Remittance Advice:",
+                                        list(bill_options_map.keys()),
+                                        key=f"multi_sel_{v_name}"
+                                    )
+
+                                    if selected_labels:
+                                        sel_bills_objs = [bill_options_map[lbl] for lbl in selected_labels]
+                                        sel_total = sum(float(b['amount']) for b in sel_bills_objs)
+                                        if st.button(f"✅ Generate Combined Remittance ({len(sel_bills_objs)} Bills | ₹ {sel_total:,.2f})", key=f"bulk_pay_{v_name}", type="primary", use_container_width=True):
+                                            v_details = get_vendor_bank_details(v_name, uid)
+                                            bills_payload = []
+                                            for sb in sel_bills_objs:
+                                                sb_inv_obj = sb['invoice_date'] if isinstance(sb['invoice_date'], datetime.date) else datetime.datetime.strptime(sb['invoice_date'], '%Y-%m-%d').date()
+                                                bills_payload.append({
+                                                    'bill_no': sb['invoice_no'],
+                                                    'bill_date': sb_inv_obj.strftime('%d-%b-%y'),
+                                                    'bill_amt': sb['amount'],
+                                                    'amount': sb['amount']
+                                                })
+                                            payment_data = {
+                                                'vendor_name': v_name,
+                                                'pay_date': datetime.date.today().strftime('%d-%b-%y').upper(),
+                                                'amount': sel_total,
+                                                'bills': bills_payload,
+                                                'bank_name': v_details['bank_name'],
+                                                'acc_no': v_details['bank_acc'],
+                                                'ifsc': v_details['bank_ifsc']
+                                            }
+                                            st.session_state[f'bulk_rem_pdf_{v_name}'] = generate_remittance_pdf(my_company, payment_data)
+                                            st.session_state[f'bulk_rem_ids_{v_name}'] = [sb['id'] for sb in sel_bills_objs]
+                                            st.session_state[f'bulk_vemail_{v_name}'] = v_details['email']
+
+                                    if st.session_state.get(f'bulk_rem_pdf_{v_name}'):
+                                        st.markdown("<div style='background-color:#e8f5e9; padding:15px; border-radius:8px; border: 1px solid #c8e6c9; margin-top:10px;'>", unsafe_allow_html=True)
+                                        st.markdown(f"#### 🧾 Combined Payment Remittance Advice ({len(st.session_state[f'bulk_rem_ids_{v_name}'])} Bills)")
+                                        st.info("Bank details automatically fetched from Master Data.")
+                                        ve_bulk = st.text_input("Vendor Email Address:", value=st.session_state.get(f'bulk_vemail_{v_name}', ""), key=f"vemail_bulk_{v_name}")
+
+                                        col_bd, col_bs, col_bf = st.columns(3)
+                                        col_bd.download_button("📄 Download Combined PDF", st.session_state[f'bulk_rem_pdf_{v_name}'], file_name=f"Remittance_Combined_{v_name.replace(' ', '_')}.pdf", mime="application/pdf", key=f"dl_bulk_rem_{v_name}", use_container_width=True)
+
+                                        if col_bs.button("📧 Send Email & Clear All", key=f"smail_bulk_{v_name}", type="primary", use_container_width=True):
+                                            with st.spinner("Sending email..."):
+                                                success, msg = send_remittance_email(ve_bulk, v_name, st.session_state[f'bulk_rem_pdf_{v_name}'], my_company)
+                                            if success:
+                                                today_str = datetime.date.today().strftime('%Y-%m-%d')
+                                                for bid in st.session_state[f'bulk_rem_ids_{v_name}']:
+                                                    execute_data("UPDATE purchase_invoices SET status='PAID', paid_date=%s WHERE id=%s", (today_str, bid))
+                                                st.success("✅ Email Sent & All Selected Payments Cleared!")
+                                                time.sleep(1.5)
+                                                del st.session_state[f'bulk_rem_pdf_{v_name}']
+                                                del st.session_state[f'bulk_rem_ids_{v_name}']
+                                                st.rerun()
+                                            else:
+                                                st.error(f"Failed to send email: {msg}")
+
+                                        if col_bf.button("⏭️ Skip Email & Clear All", key=f"skip_bulk_{v_name}", use_container_width=True):
+                                            today_str = datetime.date.today().strftime('%Y-%m-%d')
+                                            for bid in st.session_state[f'bulk_rem_ids_{v_name}']:
+                                                execute_data("UPDATE purchase_invoices SET status='PAID', paid_date=%s WHERE id=%s", (today_str, bid))
+                                            st.success("✅ All Selected Payments Cleared without Email!")
+                                            time.sleep(1)
+                                            del st.session_state[f'bulk_rem_pdf_{v_name}']
+                                            del st.session_state[f'bulk_rem_ids_{v_name}']
+                                            st.rerun()
+                                        st.markdown("</div>", unsafe_allow_html=True)
+                                    st.markdown("---")
 
                                 st.markdown("#### ⏳ Pending Invoices for this Vendor")
                                 for p in data["pending_bills"]:
