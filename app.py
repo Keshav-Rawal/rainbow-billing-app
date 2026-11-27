@@ -325,7 +325,7 @@ def generate_tax_invoice_html(comp, fd, items, tax_type, total_before, cgst, sgs
         <div class="top-label">{copy_title}</div>
         <div class="container">
             <div class="header">
-                <div class="header-left" style="color:black;"><strong>GSTIN :</strong> {comp['gstin']}<br><strong>State :</strong> {comp['state']} &nbsp; <strong>Code :</strong> {comp['state_code']}</div>
+                <div class="header-left" style="color:black;"><strong>GSTIN :</strong> {comp['gstin']}<br><strong>State :</strong> {comp['state']}   <strong>Code :</strong> {comp['state_code']}</div>
                 <div class="header-right" style="color:black;"><strong>M. No. :</strong> {comp['contact'].split('Mob.:')[-1].split('|')[0].strip() if 'Mob.:' in comp['contact'] else '9711325563'}</div>
                 <h2 style="margin: 0; font-size: 16px; text-decoration: underline; color:black;">TAX INVOICE</h2>
                 <h1 style="color: #1a4f8b; font-size: 32px; font-weight: 900; margin: 10px 0 5px 0;">{comp['name']}</h1>
@@ -366,13 +366,13 @@ def generate_tax_invoice_html(comp, fd, items, tax_type, total_before, cgst, sgs
                         <strong>Name :</strong> {fd.get('bill_to_name','')}<br>
                         <strong>Address :</strong> {fd.get('bill_to_address','').replace(chr(10), '<br>')}<br><br>
                         <strong>GSTIN :</strong> {fd.get('bill_to_gstin','')}<br>
-                        <strong>State :</strong> {fd.get('bill_to_state','')} &nbsp;&nbsp;&nbsp;&nbsp; <strong>State Code :</strong> {fd.get('bill_to_state_code','')}
+                        <strong>State :</strong> {fd.get('bill_to_state','')}      <strong>State Code :</strong> {fd.get('bill_to_state_code','')}
                     </td>
                     <td style="vertical-align: top; border: 1px solid #000;">
                         <strong>Name :</strong> {fd.get('ship_to_name','')}<br>
                         <strong>Address :</strong> {fd.get('ship_to_address','').replace(chr(10), '<br>')}<br><br>
                         <strong>GSTIN :</strong> {fd.get('ship_to_gstin','')}<br>
-                        <strong>State :</strong> {fd.get('ship_to_state','')} &nbsp;&nbsp;&nbsp;&nbsp; <strong>State Code :</strong> {fd.get('ship_to_state_code','')}
+                        <strong>State :</strong> {fd.get('ship_to_state','')}      <strong>State Code :</strong> {fd.get('ship_to_state_code','')}
                     </td>
                 </tr>
             </table>
@@ -730,7 +730,7 @@ def generate_remittance_pdf(comp, payment_data):
         </div>
 
         <div style="clear: both; margin-top: 20px; font-size: 10px; font-style: italic;">
-            * Payments are subject to clearing in the Bank within 2-3 working days
+- Payments are subject to clearing in the Bank within 2-3 working days
         </div>
     </body>
     </html>
@@ -1176,21 +1176,62 @@ else:
                     st.info("No purchase bills found yet. 🎉")
 
             with tab_paid:
-                paid_data = fetch_data("SELECT * FROM purchase_invoices WHERE created_by=%s AND status='PAID' AND is_deleted=0 ORDER BY paid_date DESC LIMIT 50", (safe_name,))
-                if paid_data:
-                    st.markdown("### ✅ Recently Cleared Invoices")
+                all_vendor_invoices_paid = fetch_data("SELECT * FROM purchase_invoices WHERE created_by=%s AND is_deleted=0 ORDER BY paid_date DESC, id DESC", (safe_name,))
+                if all_vendor_invoices_paid:
+                    paid_vendor_ledger = {}
+                    for p in all_vendor_invoices_paid:
+                        v_name = p['vendor_name']
+                        if v_name not in paid_vendor_ledger:
+                            paid_vendor_ledger[v_name] = {"total_billed": 0.0, "total_paid": 0.0, "paid_bills": [], "all_bills": []}
 
-                    st.markdown("**Vendor & Invoice Details**")
-                    for p in paid_data:
-                        c1, c2, c3, c4, c5 = st.columns([2.5, 2.5, 2, 2, 1])
-                        c1.write(f"**{p['vendor_name']}**")
-                        c2.write(f"Bill: {p['invoice_no']} | PO/Chal: {p['po_ref']}")
-                        c3.write(f"₹ {p['amount']:,.2f}")
-                        c4.write(f"Paid: {p['paid_date']}")
-                        if c5.button("🗑️", key=f"del_paid_{p['id']}"):
-                            execute_data("UPDATE purchase_invoices SET is_deleted=1 WHERE id=%s", (p['id'],))
-                            st.rerun()
-                        st.markdown("---")
+                        amt = float(p['amount'])
+                        paid_vendor_ledger[v_name]["total_billed"] += amt
+                        paid_vendor_ledger[v_name]["all_bills"].append(p)
+
+                        if p['status'] == 'PAID':
+                            paid_vendor_ledger[v_name]["total_paid"] += amt
+                            paid_vendor_ledger[v_name]["paid_bills"].append(p)
+
+                    paid_vendors = {k: v for k, v in paid_vendor_ledger.items() if len(v["paid_bills"]) > 0}
+
+                    if paid_vendors:
+                        st.markdown("### ✅ Recently Cleared Invoices (Company-Wise)")
+                        for v_name, data in paid_vendors.items():
+                            balance = data["total_billed"] - data["total_paid"]
+                            with st.expander(f"🏢 {v_name} | Total Paid: ₹ {data['total_paid']:,.2f}"):
+                                c1, c2, c3 = st.columns(3)
+                                c1.metric("Credit (Total Billed)", f"₹ {data['total_billed']:,.2f}")
+                                c2.metric("Debit (Total Paid)", f"₹ {data['total_paid']:,.2f}")
+                                c3.metric("Current Balance", f"₹ {balance:,.2f}")
+
+                                stmt_html_paid = generate_vendor_statement_html(my_company, v_name, data['all_bills'], data['total_billed'], data['total_paid'], balance)
+                                stmt_pdf_paid = HTML(string=stmt_html_paid).write_pdf()
+
+                                st.download_button(
+                                    label="📄 Download Vendor Ledger Statement (PDF)",
+                                    data=stmt_pdf_paid,
+                                    file_name=f"Ledger_Statement_{v_name.replace(' ', '_')}.pdf",
+                                    mime="application/pdf",
+                                    key=f"dl_stmt_paid_{v_name}",
+                                    type="primary"
+                                )
+                                st.markdown("---")
+
+                                st.markdown("#### ✅ Cleared Invoices for this Vendor")
+                                for p in data["paid_bills"]:
+                                    c1, c2, c3, c4, c5 = st.columns([2.5, 1.5, 1.5, 2, 0.8])
+                                    c1.write(f"**Bill:** {p['invoice_no']} | **PO/Chal:** {p['po_ref']}")
+                                    c2.write(f"₹ {p['amount']:,.2f}")
+                                    c3.write(f"Paid: {p['paid_date']}")
+                                    if c4.button("🔄 Restore to Pending", key=f"res_paid_{p['id']}", use_container_width=True):
+                                        execute_data("UPDATE purchase_invoices SET status='PENDING', paid_date=NULL WHERE id=%s", (p['id'],))
+                                        st.rerun()
+                                    if c5.button("🗑️", key=f"del_paid_{p['id']}", use_container_width=True):
+                                        execute_data("UPDATE purchase_invoices SET is_deleted=1 WHERE id=%s", (p['id'],))
+                                        st.rerun()
+                                    st.markdown("---")
+                    else:
+                        st.info("No paid history found.")
                 else:
                     st.info("No paid history found.")
 
@@ -2161,7 +2202,7 @@ else:
                             </div>
                             <table>
                                 <tr>
-                                    <td style="width: 50%; border-right: 2px solid #1c2d42;"><strong>Dispatch To:</strong><br><strong>{party_name}</strong><br>{party_address.replace(chr(10), '<br>')}<br><strong>GSTIN:</strong> {party_gstin}<br><strong>State:</strong> {party_state} &nbsp;&nbsp;&nbsp; <strong>Code:</strong> {party_state_code}</td>
+                                    <td style="width: 50%; border-right: 2px solid #1c2d42;"><strong>Dispatch To:</strong><br><strong>{party_name}</strong><br>{party_address.replace(chr(10), '<br>')}<br><strong>GSTIN:</strong> {party_gstin}<br><strong>State:</strong> {party_state}     <strong>Code:</strong> {party_state_code}</td>
                                     <td style="width: 50%; padding: 0;">
                                         <table style="border:none; width: 100%;">
                                             <tr><td style="border:none; width: 50%; padding-bottom: 4px;"><strong>Challan No:</strong> {challan_no}</td><td style="border:none; border-left: 1px solid #aeb6bf; width: 50%; padding-bottom: 4px;"><strong>Date:</strong> {challan_date.strftime('%d/%m/%Y')}</td></tr>
