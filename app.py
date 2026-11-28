@@ -1519,7 +1519,7 @@ else:
 
         elif menu == "📜 Analytics History":
             st.title("📜 Document Ledger & Analytics")
-            view_type = st.radio("Select View Category:", ["Delivery Challans", "Tax Invoices", "Purchase Orders"], horizontal=True)
+            view_type = st.radio("Select View Category:", ["Delivery Challans", "Tax Invoices", "Purchase Orders", "📦 Item-Wise Qty Report"], horizontal=True)
 
             if view_type == "Delivery Challans":
                 party_list = fetch_data("SELECT DISTINCT party_name FROM challans WHERE created_by = %s AND is_deleted = 0", (safe_name,))
@@ -1601,7 +1601,7 @@ else:
                             st.session_state.update({"form_data": fd, "form_items": json.loads(fd['items_data']), "mode": "UPDATE", "redirect_menu": "📄 Tax Invoice"}); st.rerun()
                         if c5_del.button("🗑", key=f"di_{c['id']}"): execute_data("UPDATE tax_invoices SET is_deleted = 1, deleted_at = NOW() WHERE id = %s", (c['id'],)); st.rerun()
                 else: st.info("No active logs found for these parameters.")
-            else:
+            elif view_type == "Purchase Orders":
                 party_list = fetch_data("SELECT DISTINCT vendor_name FROM purchase_orders WHERE created_by = %s AND is_deleted = 0", (safe_name,))
                 p_names = ["All Vendors"] + [p['vendor_name'] for p in party_list]
                 sel_history_p = st.selectbox("🔍 Filter Data by Vendor", p_names, key="hist_po")
@@ -1641,6 +1641,77 @@ else:
                             st.session_state.update({"form_data": fd, "form_items": json.loads(fd['items_data']), "mode": "UPDATE", "redirect_menu": "🛒 Purchase Order"}); st.rerun()
                         if c5_del.button("🗑", key=f"dpo_{c['id']}"): execute_data("UPDATE purchase_orders SET is_deleted = 1, deleted_at = NOW() WHERE id = %s", (c['id'],)); st.rerun()
                 else: st.info("No active logs found for these parameters.")
+            elif view_type == "📦 Item-Wise Qty Report":
+                st.markdown("### 📦 Item-Wise Dispatch Quantity & Monthly Report")
+                doc_src = st.radio("Select Source Document:", ["Tax Invoices", "Delivery Challans"], horizontal=True, key="item_rep_src")
+
+                if doc_src == "Tax Invoices":
+                    raw_docs = fetch_data("SELECT invoice_date AS doc_date, invoice_no AS doc_no, bill_to_name AS party, items_data FROM tax_invoices WHERE created_by = %s AND is_deleted = 0 ORDER BY id DESC", (safe_name,))
+                else:
+                    raw_docs = fetch_data("SELECT challan_date AS doc_date, challan_no AS doc_no, party_name AS party, items_data FROM challans WHERE created_by = %s AND is_deleted = 0 ORDER BY id DESC", (safe_name,))
+
+                flat_rows = []
+                for doc in raw_docs:
+                    try:
+                        parsed_items = json.loads(doc['items_data']) if doc.get('items_data') else []
+                    except:
+                        parsed_items = []
+                    dt_obj = pd.to_datetime(doc['doc_date'], format='%d/%m/%Y', errors='coerce')
+                    month_str = dt_obj.strftime('%b %Y') if pd.notna(dt_obj) else "Unknown"
+                    sort_key = dt_obj.strftime('%Y-%m') if pd.notna(dt_obj) else "0000-00"
+                    for it in parsed_items:
+                        desc_clean = str(it.get('desc', '')).strip()
+                        if desc_clean:
+                            flat_rows.append({
+                                "Date": doc['doc_date'],
+                                "Month": month_str,
+                                "SortKey": sort_key,
+                                "Doc No": doc['doc_no'],
+                                "Party": doc['party'],
+                                "Item": desc_clean,
+                                "Qty": float(it.get('qty', 0.0)),
+                                "Unit": it.get('unit', 'Pcs'),
+                                "Rate (₹)": float(it.get('rate', 0.0)),
+                                "Taxable Value (₹)": float(it.get('amount', 0.0))
+                            })
+
+                if flat_rows:
+                    item_df = pd.DataFrame(flat_rows)
+                    all_items_opts = ["All Items"] + sorted(item_df['Item'].unique().tolist())
+                    month_pairs = item_df[['SortKey', 'Month']].drop_duplicates().sort_values('SortKey', ascending=False)
+                    all_months_opts = ["All Months"] + month_pairs['Month'].tolist()
+                    all_parties_opts = ["All Parties"] + sorted(item_df['Party'].unique().tolist())
+
+                    f1, f2, f3 = st.columns([3, 1.5, 2])
+                    sel_item = f1.selectbox("🔍 Select Item", all_items_opts, key="rep_sel_item")
+                    sel_month = f2.selectbox("📅 Select Month", all_months_opts, key="rep_sel_month")
+                    sel_party = f3.selectbox("🏢 Select Party", all_parties_opts, key="rep_sel_party")
+
+                    filtered_df = item_df.copy()
+                    if sel_item != "All Items":
+                        filtered_df = filtered_df[filtered_df['Item'] == sel_item]
+                    if sel_month != "All Months":
+                        filtered_df = filtered_df[filtered_df['Month'] == sel_month]
+                    if sel_party != "All Parties":
+                        filtered_df = filtered_df[filtered_df['Party'] == sel_party]
+
+                    if not filtered_df.empty:
+                        unit_totals = filtered_df.groupby('Unit')['Qty'].sum().to_dict()
+                        qty_summary_str = ", ".join([f"{val:g} {u}" for u, val in unit_totals.items()])
+
+                        m1, m2, m3 = st.columns(3)
+                        m1.metric("📦 Total Quantity", qty_summary_str)
+                        m2.metric("💰 Total Taxable Value", f"₹ {filtered_df['Taxable Value (₹)'].sum():,.2f}")
+                        m3.metric("🧾 Total Entries", f"{len(filtered_df)}")
+
+                        st.markdown("---")
+                        st.write("**Bill-Wise Item Breakdown:**")
+                        display_cols = ["Date", "Doc No", "Party", "Item", "Qty", "Unit", "Rate (₹)", "Taxable Value (₹)"]
+                        st.dataframe(filtered_df[display_cols].reset_index(drop=True), use_container_width=True)
+                    else:
+                        st.info("No records found for this Item / Month / Party combination.")
+                else:
+                    st.info(f"No item records found in {doc_src}.")
 
         elif menu == "🗑️ Recycle Bin":
             st.title("🗑️ Security Archive")
